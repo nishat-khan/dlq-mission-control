@@ -1,6 +1,6 @@
 import type { Message } from '@aws-sdk/client-sqs';
 import pino from 'pino';
-import { notify, pool } from './db.js';
+import { heartbeat, notify, pool } from './db.js';
 import {
   bumpAttempts,
   finishJob,
@@ -43,6 +43,7 @@ export async function runJob(job: JobRow): Promise<void> {
       lastNotify = Date.now();
       await updateCounters(job.id, counters, failed);
       await notifyJob(job.id);
+      await heartbeat('worker', { currentJobId: job.id });
     }
   };
 
