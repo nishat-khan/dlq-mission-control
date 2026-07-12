@@ -9,7 +9,11 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { pool } from './db/index.js';
+import { jobRoutes } from './routes/jobs.js';
+import { opsRoutes } from './routes/ops.js';
+import { quarantineRoutes } from './routes/quarantine.js';
 import { queueRoutes } from './routes/queues.js';
+import { startSseBridge } from './sse.js';
 
 export async function buildApp() {
   const app = Fastify({
@@ -56,6 +60,11 @@ export async function buildApp() {
   });
 
   await app.register(queueRoutes, { prefix: '/api/v1' });
+  await app.register(jobRoutes, { prefix: '/api/v1' });
+  await app.register(quarantineRoutes, { prefix: '/api/v1' });
+  await app.register(opsRoutes, { prefix: '/api/v1' });
+
+  await startSseBridge();
 
   return app;
 }

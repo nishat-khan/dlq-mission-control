@@ -1,0 +1,69 @@
+import type { QuarantineItem } from '@dlq/shared';
+import { SendMessageCommand } from '@aws-sdk/client-sqs';
+import { and, desc, eq } from 'drizzle-orm';
+import { db, schema } from '../db/index.js';
+import { renderPreview } from '../preview.js';
+import { sqs } from '../sqs.js';
+import { recordAudit } from './audit.js';
+
+type Row = typeof schema.quarantine.$inferSelect;
+
+function toDto(row: Row): QuarantineItem {
+  return {
+    id: row.id,
+    queueId: row.queueId,
+    fingerprint: row.fingerprint,
+    body: row.body,
+    reason: row.reason,
+    attempts: row.attempts,
+    jobId: row.jobId,
+    status: row.status,
+    createdAt: row.createdAt.toISOString(),
+    preview: renderPreview(row.body),
+  };
+}
+
+export async function listQuarantine(status?: 'held' | 'discarded' | 'released'): Promise<QuarantineItem[]> {
+  const rows = await db
+    .select()
+    .from(schema.quarantine)
+    .where(status ? eq(schema.quarantine.status, status) : undefined)
+    .orderBy(desc(schema.quarantine.createdAt))
+    .limit(200);
+  return rows.map(toDto);
+}
+
+export async function discardQuarantined(id: string): Promise<QuarantineItem | null> {
+  const [row] = await db
+    .update(schema.quarantine)
+    .set({ status: 'discarded' })
+    .where(and(eq(schema.quarantine.id, id), eq(schema.quarantine.status, 'held')))
+    .returning();
+  if (!row) return null;
+  await recordAudit('operator', 'quarantine.discarded', 'quarantine', id, {
+    fingerprint: row.fingerprint,
+  });
+  return toDto(row);
+}
+
+/** One more chance: send the payload back to the main queue, bypassing counters. */
+export async function releaseQuarantined(id: string): Promise<QuarantineItem | null> {
+  const item = await db.query.quarantine.findFirst({
+    where: and(eq(schema.quarantine.id, id), eq(schema.quarantine.status, 'held')),
+  });
+  if (!item) return null;
+  const queue = await db.query.queues.findFirst({ where: eq(schema.queues.id, item.queueId) });
+  if (!queue) return null;
+
+  await sqs.send(new SendMessageCommand({ QueueUrl: queue.mainQueueUrl, MessageBody: item.body }));
+  const [row] = await db
+    .update(schema.quarantine)
+    .set({ status: 'released' })
+    .where(eq(schema.quarantine.id, id))
+    .returning();
+  await recordAudit('operator', 'quarantine.released', 'quarantine', id, {
+    fingerprint: item.fingerprint,
+    queue: queue.name,
+  });
+  return row ? toDto(row) : null;
+}
