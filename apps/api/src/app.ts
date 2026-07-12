@@ -9,6 +9,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { pool } from './db/index.js';
+import { httpDuration, registry } from './metrics.js';
 import { jobRoutes } from './routes/jobs.js';
 import { opsRoutes } from './routes/ops.js';
 import { quarantineRoutes } from './routes/quarantine.js';
@@ -47,6 +48,19 @@ export async function buildApp() {
   });
   app.setNotFoundHandler((_req, reply) => {
     reply.code(404).send({ error: { message: 'not found', statusCode: 404 } });
+  });
+
+  app.addHook('onResponse', (req, reply, done) => {
+    httpDuration.observe(
+      { method: req.method, route: req.routeOptions.url ?? 'unknown', status: reply.statusCode },
+      reply.elapsedTime / 1000,
+    );
+    done();
+  });
+
+  app.get('/metrics', async (_req, reply) => {
+    reply.type('text/plain');
+    return registry.metrics();
   });
 
   app.get('/healthz', async () => ({ status: 'ok' }));

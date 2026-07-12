@@ -3,6 +3,7 @@ import { heartbeat, notify, pool } from './db.js';
 import type { QueueRow } from './jobs.js';
 import { recordAudit } from './jobs.js';
 import { shouldAutoRedrive } from './logic.js';
+import { dlqDepth, mainDepth, reconcilerTicks } from './metrics.js';
 import { queueDepths } from './sqs.js';
 
 const log = pino({ name: 'reconciler' });
@@ -28,9 +29,12 @@ export async function reconcilerLoop(isRunning: () => boolean): Promise<void> {
 }
 
 async function tick(): Promise<void> {
+  reconcilerTicks.inc();
   const queues = await pool.query<QueueRow>('SELECT * FROM queues');
   for (const q of queues.rows) {
     const [main, dlq] = await Promise.all([queueDepths(q.main_queue_url), queueDepths(q.dlq_url)]);
+    mainDepth.set({ queue: q.name }, main.visible);
+    dlqDepth.set({ queue: q.name }, dlq.visible);
 
     await pool.query(
       'INSERT INTO queue_depth_samples (queue_id, main_depth, dlq_depth) VALUES ($1, $2, $3)',

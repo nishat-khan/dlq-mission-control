@@ -3,6 +3,7 @@ import pino from 'pino';
 import { heartbeat, pool, waitForSchema } from './db.js';
 import { runJob } from './executor.js';
 import { claimNextJob } from './jobs.js';
+import { registry } from './metrics.js';
 import { reconcilerLoop } from './reconciler.js';
 
 const log = pino({ name: 'worker' });
@@ -13,6 +14,12 @@ let currentJobId: string | null = null;
 
 /** Minimal ops surface: k8s probes hit this; /metrics lands with observability. */
 const ops = createServer(async (req, res) => {
+  if (req.url === '/metrics') {
+    const body = await registry.metrics();
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end(body);
+    return;
+  }
   if (req.url === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok' }));

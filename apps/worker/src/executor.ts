@@ -16,6 +16,7 @@ import {
   type QueueRow,
 } from './jobs.js';
 import { decideMessage, TokenBucket, type JobCounters } from './logic.js';
+import { redriveMessages } from './metrics.js';
 import { deleteMessage, fingerprint, queueDepths, receiveBatch, sendMessage } from './sqs.js';
 
 const log = pino({ name: 'redrive-executor' });
@@ -79,6 +80,7 @@ export async function runJob(job: JobRow): Promise<void> {
         await processMessage(job, queue, msg, counters);
       } catch (err) {
         failed++;
+        redriveMessages.inc({ outcome: 'failed' });
         log.error({ err, messageId: msg.MessageId }, 'message processing failed; will retry via visibility timeout');
       }
       await maybeNotify();
@@ -111,7 +113,10 @@ async function processMessage(
     case 'ghost':
       // Fully handled in a previous life; this receive is a redelivery ghost.
       await deleteMessage(queue.dlq_url, receiptHandle);
-      if (await journalAppend(job.id, messageId, print, 'skipped_duplicate')) counters.skipped++;
+      if (await journalAppend(job.id, messageId, print, 'skipped_duplicate')) {
+        counters.skipped++;
+        redriveMessages.inc({ outcome: 'skipped' });
+      }
       return;
 
     case 'finish_delete':
@@ -130,14 +135,20 @@ async function processMessage(
         jobId: job.id,
         reason: `exceeded quarantine threshold (${attempts} redrive attempts >= ${queue.quarantine_after_attempts})`,
       });
-      if (await journalAppend(job.id, messageId, print, 'quarantined')) counters.quarantined++;
+      if (await journalAppend(job.id, messageId, print, 'quarantined')) {
+        counters.quarantined++;
+        redriveMessages.inc({ outcome: 'quarantined' });
+      }
       await deleteMessage(queue.dlq_url, receiptHandle);
       await notify({ type: 'quarantine', queueId: queue.id });
       return;
 
     case 'resend':
       await sendMessage(queue.main_queue_url, body);
-      if (await journalAppend(job.id, messageId, print, 'sent')) counters.redriven++;
+      if (await journalAppend(job.id, messageId, print, 'sent')) {
+        counters.redriven++;
+        redriveMessages.inc({ outcome: 'redriven' });
+      }
       await deleteMessage(queue.dlq_url, receiptHandle);
       await journalAppend(job.id, messageId, print, 'deleted');
       return;
