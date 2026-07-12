@@ -1,0 +1,120 @@
+name: dlq-mission-control
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgres://dlq:dlq@postgres:5432/dlqmc
+  SQS_ENDPOINT: http://localstack:4566
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+services:
+  localstack:
+    image: localstack/localstack:4
+    container_name: dlq-localstack
+    environment:
+      SERVICES: sqs
+      EAGER_SERVICE_LOADING: 1
+    ports:
+      - "4566:4566"
+    volumes:
+      - ../compose/localstack-init:/etc/localstack/init/ready.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name hl7-ingest"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: dlq-postgres
+    environment:
+      POSTGRES_USER: dlq
+      POSTGRES_PASSWORD: dlq
+      POSTGRES_DB: dlqmc
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dlq -d dlqmc"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ../..
+      target: api
+    container_name: dlq-api
+    environment:
+      <<: *backend-env
+      PORT: "4000"
+      BOOTSTRAP_QUEUE: hl7-ingest
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ../..
+      target: worker
+    container_name: dlq-worker
+    environment:
+      <<: *backend-env
+      OPS_PORT: "4001"
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    # No restart policy on purpose: the crash-resume demo kills this container
+    # and brings it back manually (`make kill-worker` / `make revive-worker`).
+    restart: "no"
+
+  demo-producer:
+    build:
+      context: ../..
+      target: demo
+    container_name: dlq-producer
+    command: ["pnpm", "--filter", "@dlq/demo", "producer"]
+    environment:
+      <<: *backend-env
+      QUEUE_NAME: hl7-ingest
+      PRODUCER_RATE: "2"
+      MALFORMED_RATIO: "0.2"
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  demo-consumer:
+    build:
+      context: ../..
+      target: demo
+    container_name: dlq-consumer
+    command: ["pnpm", "--filter", "@dlq/demo", "consumer"]
+    environment:
+      <<: *backend-env
+      QUEUE_NAME: hl7-ingest
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../..
+      target: web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000
+    container_name: dlq-web
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    restart: unless-stopped
