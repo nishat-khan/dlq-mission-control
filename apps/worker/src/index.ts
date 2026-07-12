@@ -3,6 +3,7 @@ import pino from 'pino';
 import { heartbeat, pool, waitForSchema } from './db.js';
 import { runJob } from './executor.js';
 import { claimNextJob } from './jobs.js';
+import { reconcilerLoop } from './reconciler.js';
 
 const log = pino({ name: 'worker' });
 const OPS_PORT = Number(process.env.OPS_PORT ?? '4001');
@@ -39,6 +40,9 @@ async function main() {
 
   process.on('SIGTERM', () => (running = false));
   process.on('SIGINT', () => (running = false));
+
+  // Reconciler ticks independently of (possibly long-running) redrive jobs.
+  void reconcilerLoop(() => running);
 
   while (running) {
     await heartbeat('worker', { currentJobId });
