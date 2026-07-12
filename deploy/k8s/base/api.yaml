@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 1 # single instance by design: SSE fan-out + migrations (see Non-Goals)
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      containers:
+        - name: api
+          image: dlq/api:local
+          imagePullPolicy: Never # kind: images are side-loaded, never pulled
+          envFrom:
+            - configMapRef: { name: dlq-config }
+            - secretRef: { name: dlq-secrets }
+          env:
+            - name: PORT
+              value: "4000"
+          ports:
+            - containerPort: 4000
+          livenessProbe:
+            httpGet: { path: /healthz, port: 4000 }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: 4000 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app: api }
+  ports:
+    - port: 4000
+      targetPort: 4000

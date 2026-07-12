@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1 # single executor by design; multi-worker needs advisory locks (whats-next)
+  strategy:
+    type: Recreate # never two executors during a rollout
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      containers:
+        - name: worker
+          image: dlq/worker:local
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef: { name: dlq-config }
+            - secretRef: { name: dlq-secrets }
+          env:
+            - name: OPS_PORT
+              value: "4001"
+          ports:
+            - containerPort: 4001
+          livenessProbe:
+            httpGet: { path: /healthz, port: 4001 }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: 4001 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }

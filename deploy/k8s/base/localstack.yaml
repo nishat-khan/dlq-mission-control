@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: localstack-init
+data:
+  init-queues.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    awslocal sqs create-queue --queue-name hl7-ingest-dlq
+    DLQ_ARN=$(awslocal sqs get-queue-attributes \
+      --queue-url "$(awslocal sqs get-queue-url --queue-name hl7-ingest-dlq --query QueueUrl --output text)" \
+      --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+    awslocal sqs create-queue --queue-name hl7-ingest --attributes "{
+      \"VisibilityTimeout\": \"3\",
+      \"RedrivePolicy\": \"{\\\"deadLetterTargetArn\\\":\\\"${DLQ_ARN}\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"
+    }"
+    echo "queues ready"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: localstack
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: localstack }
+  template:
+    metadata:
+      labels: { app: localstack }
+    spec:
+      containers:
+        - name: localstack
+          image: localstack/localstack:4
+          env:
+            - name: SERVICES
+              value: sqs
+            - name: EAGER_SERVICE_LOADING
+              value: "1"
+          ports:
+            - containerPort: 4566
+          volumeMounts:
+            - name: init
+              mountPath: /etc/localstack/init/ready.d
+          readinessProbe:
+            exec:
+              command: ['awslocal', 'sqs', 'get-queue-url', '--queue-name', 'hl7-ingest']
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+      volumes:
+        - name: init
+          configMap:
+            name: localstack-init
+            defaultMode: 0755
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: localstack
+spec:
+  selector: { app: localstack }
+  ports:
+    - port: 4566
+      targetPort: 4566

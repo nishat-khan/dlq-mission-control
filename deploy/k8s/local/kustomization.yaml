@@ -1,0 +1,7 @@
+# Local (kind) overlay. A real environment overlay would swap the LocalStack
+# endpoint for actual SQS, pin image digests, and raise replica counts — the
+# base stays environment-agnostic, which is the point of kustomize.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base

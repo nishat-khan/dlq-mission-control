@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dlq-config
+data:
+  SQS_ENDPOINT: http://localstack:4566
+  AWS_REGION: us-east-1
+  BOOTSTRAP_QUEUE: hl7-ingest
+  QUEUE_NAME: hl7-ingest

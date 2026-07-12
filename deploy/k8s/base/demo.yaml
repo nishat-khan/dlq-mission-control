@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-producer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: demo-producer }
+  template:
+    metadata:
+      labels: { app: demo-producer }
+    spec:
+      containers:
+        - name: producer
+          image: dlq/demo:local
+          imagePullPolicy: Never
+          command: ['pnpm', '--filter', '@dlq/demo', 'producer']
+          envFrom:
+            - configMapRef: { name: dlq-config }
+            - secretRef: { name: dlq-secrets }
+          env:
+            - name: PRODUCER_RATE
+              value: "2"
+            - name: MALFORMED_RATIO
+              value: "0.2"
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-consumer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: demo-consumer }
+  template:
+    metadata:
+      labels: { app: demo-consumer }
+    spec:
+      containers:
+        - name: consumer
+          image: dlq/demo:local
+          imagePullPolicy: Never
+          command: ['pnpm', '--filter', '@dlq/demo', 'consumer']
+          envFrom:
+            - configMapRef: { name: dlq-config }
+            - secretRef: { name: dlq-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
