@@ -33,6 +33,23 @@ export async function listQuarantine(status?: 'held' | 'discarded' | 'released')
   return rows.map(toDto);
 }
 
+/** Flip this fingerprint's entity dependency to a given terminal/pending state. */
+async function propagateEntityState(
+  queueId: string,
+  fingerprint: string,
+  state: 'abandoned' | 'pending',
+): Promise<void> {
+  await db
+    .update(schema.entityMessages)
+    .set({ state, lastSeen: new Date() })
+    .where(
+      and(
+        eq(schema.entityMessages.queueId, queueId),
+        eq(schema.entityMessages.fingerprint, fingerprint),
+      ),
+    );
+}
+
 export async function discardQuarantined(id: string): Promise<QuarantineItem | null> {
   const [row] = await db
     .update(schema.quarantine)
@@ -40,6 +57,9 @@ export async function discardQuarantined(id: string): Promise<QuarantineItem | n
     .where(and(eq(schema.quarantine.id, id), eq(schema.quarantine.status, 'held')))
     .returning();
   if (!row) return null;
+  // Discard is TERMINAL for downstream waiters: any agent task blocked on this
+  // fingerprint must stop waiting and disclose the gap instead of deadlocking.
+  await propagateEntityState(row.queueId, row.fingerprint, 'abandoned');
   await recordAudit('operator', 'quarantine.discarded', 'quarantine', id, {
     fingerprint: row.fingerprint,
   });
@@ -72,6 +92,8 @@ export async function releaseQuarantined(id: string): Promise<QuarantineItem | n
     .set({ status: 'released' })
     .where(eq(schema.quarantine.id, id))
     .returning();
+  // back in flight: waiters resume waiting (pending), not abandoned
+  await propagateEntityState(item.queueId, item.fingerprint, 'pending');
   await recordAudit('operator', 'quarantine.released', 'quarantine', id, {
     fingerprint: item.fingerprint,
     queue: queue.name,

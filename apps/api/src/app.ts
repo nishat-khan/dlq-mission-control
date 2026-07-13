@@ -10,6 +10,7 @@ import {
 } from 'fastify-type-provider-zod';
 import { pool } from './db/index.js';
 import { httpDuration, registry } from './metrics.js';
+import { agentRoutes } from './routes/agent.js';
 import { jobRoutes } from './routes/jobs.js';
 import { opsRoutes } from './routes/ops.js';
 import { quarantineRoutes } from './routes/quarantine.js';
@@ -77,6 +78,7 @@ export async function buildApp() {
   await app.register(jobRoutes, { prefix: '/api/v1' });
   await app.register(quarantineRoutes, { prefix: '/api/v1' });
   await app.register(opsRoutes, { prefix: '/api/v1' });
+  await app.register(agentRoutes, { prefix: '/api/v1' });
 
   await startSseBridge();
 

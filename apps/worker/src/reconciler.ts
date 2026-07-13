@@ -1,10 +1,12 @@
+import { ChangeMessageVisibilityCommand } from '@aws-sdk/client-sqs';
 import pino from 'pino';
 import { heartbeat, notify, pool } from './db.js';
+import { markBlocking, sweepStale } from './entities.js';
 import type { QueueRow } from './jobs.js';
 import { recordAudit } from './jobs.js';
 import { shouldAutoRedrive } from './logic.js';
 import { dlqDepth, mainDepth, reconcilerTicks } from './metrics.js';
-import { queueDepths } from './sqs.js';
+import { queueDepths, receiveBatch, sqs } from './sqs.js';
 
 const log = pino({ name: 'reconciler' });
 const TICK_MS = 5000;
@@ -55,6 +57,12 @@ async function tick(): Promise<void> {
       [q.id],
     );
 
+    // Entity-completeness scan: index which entities the DLQ is blocking.
+    // Skipped while a redrive job is active to avoid contending on receives.
+    if ((active.rowCount ?? 0) === 0 && dlq.visible > 0) {
+      await scanDlqEntities(q);
+    }
+
     const decision = shouldAutoRedrive({
       autoRedrive: q.auto_redrive,
       dlqDepth: dlq.visible,
@@ -79,6 +87,35 @@ async function tick(): Promise<void> {
     }
   }
   await heartbeat('reconciler', { queues: queues.rowCount });
+  await sweepStale();
+}
+
+/**
+ * Observe (not consume) up to 50 dead letters: read their envelope entity keys
+ * and upsert them as 'blocking'. Visibility is released immediately so the
+ * scan never hides messages from peeks or redrives.
+ */
+async function scanDlqEntities(q: QueueRow): Promise<void> {
+  let seen = 0;
+  while (seen < 50) {
+    const batch = await receiveBatch(q.dlq_url, 10);
+    if (batch.length === 0) break;
+    for (const msg of batch) {
+      seen++;
+      await markBlocking(q.id, msg);
+      if (msg.ReceiptHandle) {
+        await sqs
+          .send(
+            new ChangeMessageVisibilityCommand({
+              QueueUrl: q.dlq_url,
+              ReceiptHandle: msg.ReceiptHandle,
+              VisibilityTimeout: 0, // give it straight back
+            }),
+          )
+          .catch(() => {});
+      }
+    }
+  }
 }
 
 async function pruneSamples(): Promise<void> {

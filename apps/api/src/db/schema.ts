@@ -108,7 +108,7 @@ export const quarantine = pgTable(
 
 export const auditLog = pgTable('audit_log', {
   id: bigserial('id', { mode: 'number' }).primaryKey(),
-  actor: text('actor').$type<'operator' | 'reconciler' | 'system'>().notNull(),
+  actor: text('actor').$type<'operator' | 'reconciler' | 'system' | 'agent'>().notNull(),
   action: text('action').notNull(),
   targetType: text('target_type').notNull(),
   targetId: text('target_id').notNull(),
@@ -136,3 +136,60 @@ export const runtimeStatus = pgTable('runtime_status', {
   lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().defaultNow(),
   details: jsonb('details').$type<Record<string, unknown>>(),
 });
+
+/**
+ * Entity-level completeness: which messages are BLOCKING which entity right
+ * now. Kept as its own table (not bolted onto message_attempts) because its
+ * cardinality scales with entities × failures; entity_key is 'tenant:mrn', so
+ * tenant is a natural partition prefix when this grows.
+ *
+ * State machine: blocking → pending (redriven, outcome unknown) → cleared
+ *                blocking/pending → abandoned (quarantined or discarded)
+ */
+export const entityMessages = pgTable(
+  'entity_messages',
+  {
+    queueId: uuid('queue_id')
+      .notNull()
+      .references(() => queues.id),
+    fingerprint: text('fingerprint').notNull(),
+    entityKey: text('entity_key').notNull(),
+    state: text('state')
+      .$type<'blocking' | 'pending' | 'cleared' | 'abandoned'>()
+      .notNull()
+      .default('blocking'),
+    errorCode: text('error_code'),
+    firstSeen: timestamp('first_seen', { withTimezone: true }).notNull().defaultNow(),
+    lastSeen: timestamp('last_seen', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_entity_msg').on(t.queueId, t.fingerprint),
+    index('idx_entity_msg_key').on(t.entityKey, t.state),
+  ],
+);
+
+/**
+ * Downstream agent tasks. A task is blocked while its entity has
+ * blocking/pending messages; abandoned messages become disclosed gaps.
+ * pending → blocked → summarizing → complete | complete_with_gaps | failed
+ */
+export const summaryTasks = pgTable(
+  'summary_tasks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    entityKey: text('entity_key').notNull(),
+    state: text('state')
+      .$type<'pending' | 'blocked' | 'summarizing' | 'complete' | 'complete_with_gaps' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    blockedOn: jsonb('blocked_on').$type<Array<Record<string, unknown>>>(),
+    gaps: jsonb('gaps').$type<Array<Record<string, unknown>>>(),
+    summary: text('summary'),
+    generator: text('generator'), // 'template' | model id
+    error: text('error'),
+    requestedBy: text('requested_by').notNull().default('operator'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_summary_tasks_state').on(t.state, t.createdAt)],
+);

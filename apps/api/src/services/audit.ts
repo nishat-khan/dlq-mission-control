@@ -2,7 +2,7 @@ import type { AuditEntry } from '@dlq/shared';
 import { desc } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 
-type Actor = 'operator' | 'reconciler' | 'system';
+type Actor = 'operator' | 'reconciler' | 'system' | 'agent';
 
 export async function recordAudit(
   actor: Actor,

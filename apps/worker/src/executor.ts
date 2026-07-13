@@ -1,6 +1,7 @@
 import type { Message } from '@aws-sdk/client-sqs';
 import pino from 'pino';
 import { heartbeat, notify, pool } from './db.js';
+import { markAbandoned, markPending } from './entities.js';
 import {
   bumpAttempts,
   finishJob,
@@ -140,6 +141,8 @@ async function processMessage(
         redriveMessages.inc({ outcome: 'quarantined' });
       }
       await deleteMessage(queue.dlq_url, receiptHandle);
+      // terminal for downstream waiters: stop waiting on this fingerprint
+      await markAbandoned(queue.id, print);
       await notify({ type: 'quarantine', queueId: queue.id });
       return;
 
@@ -151,6 +154,8 @@ async function processMessage(
       }
       await deleteMessage(queue.dlq_url, receiptHandle);
       await journalAppend(job.id, messageId, print, 'deleted');
+      // downstream: redriven, outcome unknown until it processes or returns
+      await markPending(queue.id, print);
       return;
   }
 }

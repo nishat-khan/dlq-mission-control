@@ -140,7 +140,7 @@ export type QuarantineItem = z.infer<typeof QuarantineItemSchema>;
 
 export const AuditEntrySchema = z.object({
   id: z.number().int(),
-  actor: z.enum(['operator', 'reconciler', 'system']),
+  actor: z.enum(['operator', 'reconciler', 'system', 'agent']),
   action: z.string(),
   targetType: z.string(),
   targetId: z.string(),
@@ -160,11 +160,92 @@ export type RuntimeStatus = z.infer<typeof RuntimeStatusSchema>;
 // SSE events (worker NOTIFYs postgres; API bridges to the browser)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Entity-level completeness + downstream agent tasks
+// ---------------------------------------------------------------------------
+
+export const EntityMessageStateSchema = z.enum(['blocking', 'pending', 'cleared', 'abandoned']);
+export type EntityMessageState = z.infer<typeof EntityMessageStateSchema>;
+
+export const EntityMessageSchema = z.object({
+  queueId: z.string().uuid(),
+  fingerprint: z.string(),
+  entityKey: z.string(),
+  state: EntityMessageStateSchema,
+  errorCode: z.string().nullable(),
+  firstSeen: z.string(),
+  lastSeen: z.string(),
+});
+export type EntityMessage = z.infer<typeof EntityMessageSchema>;
+
+/**
+ * Completeness is a statement about KNOWN failures only: "nothing this entity
+ * sent is currently dead or in limbo." Messages lost before the queue are
+ * invisible here — that guarantee needs producer-side sequencing.
+ */
+export const EntityCompletenessSchema = z.object({
+  entityKey: z.string(),
+  complete: z.boolean(), // no blocking or pending messages
+  blocking: z.array(EntityMessageSchema),
+  pending: z.array(EntityMessageSchema),
+  abandoned: z.array(EntityMessageSchema), // known gaps: disclose, don't wait
+});
+export type EntityCompleteness = z.infer<typeof EntityCompletenessSchema>;
+
+export const AgentEntitySchema = z.object({
+  entityKey: z.string(),
+  eventCount: z.number().int(),
+  lastEventTs: z.string().nullable(),
+  blockingCount: z.number().int(),
+  abandonedCount: z.number().int(),
+});
+export type AgentEntity = z.infer<typeof AgentEntitySchema>;
+
+export const SummaryTaskStateSchema = z.enum([
+  'pending',
+  'blocked',
+  'summarizing',
+  'complete',
+  'complete_with_gaps',
+  'failed',
+]);
+export type SummaryTaskState = z.infer<typeof SummaryTaskStateSchema>;
+
+export const SummaryTaskSchema = z.object({
+  id: z.string().uuid(),
+  entityKey: z.string(),
+  state: SummaryTaskStateSchema,
+  blockedOn: z.array(z.record(z.unknown())).nullable(),
+  gaps: z.array(z.record(z.unknown())).nullable(),
+  summary: z.string().nullable(),
+  generator: z.string().nullable(),
+  error: z.string().nullable(),
+  requestedBy: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SummaryTask = z.infer<typeof SummaryTaskSchema>;
+
+export const PatchSummaryTaskSchema = z.object({
+  state: SummaryTaskStateSchema.optional(),
+  blockedOn: z.array(z.record(z.unknown())).nullable().optional(),
+  gaps: z.array(z.record(z.unknown())).nullable().optional(),
+  summary: z.string().optional(),
+  generator: z.string().optional(),
+  error: z.string().optional(),
+});
+export type PatchSummaryTask = z.infer<typeof PatchSummaryTaskSchema>;
+
+// ---------------------------------------------------------------------------
+// SSE events (worker NOTIFYs postgres; API bridges to the browser)
+// ---------------------------------------------------------------------------
+
 export const SseEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello') }),
   z.object({ type: z.literal('job'), job: RedriveJobSchema }),
   z.object({ type: z.literal('depth'), sample: DepthSampleSchema }),
   z.object({ type: z.literal('quarantine'), queueId: z.string() }),
+  z.object({ type: z.literal('task'), task: SummaryTaskSchema }),
 ]);
 export type SseEvent = z.infer<typeof SseEventSchema>;
 
