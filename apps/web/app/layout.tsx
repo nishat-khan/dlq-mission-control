@@ -25,6 +25,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/quarantine" className="hover:text-zinc-100">
                 Quarantine
               </Link>
+              <Link href="/agent" className="hover:text-zinc-100">
+                Agent
+              </Link>
               <Link href="/ops" className="hover:text-zinc-100">
                 Ops
               </Link>
