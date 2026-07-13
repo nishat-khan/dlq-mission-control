@@ -2,6 +2,13 @@
 
 Ordered by what I'd actually do first, given the current state.
 
+## 0. Producer-side sequencing (close the completeness gap)
+The completeness API is honest about its limit: it only knows about *known* failures
+(messages observed in the DLQ). A message lost upstream of the queue is invisible. Next:
+producers stamp a per-entity monotonic sequence number in the envelope; the consumer
+records it; completeness gains a gap-detection dimension ("events 1-4 and 6 present,
+5 missing") that catches losses the DLQ never sees.
+
 ## 1. Multi-worker execution (correctness under scale)
 Today a single worker instance claims jobs by simple `SELECT`. Next: `SELECT ... FOR
 UPDATE SKIP LOCKED` (or Postgres advisory locks keyed by job id) so N workers can run
@@ -45,3 +52,10 @@ OpenTelemetry traces through api → worker → SQS.
 `renderPreview()` is one hardcoded seam. Make it a registry keyed by queue (HL7, JSON
 schema, protobuf descriptor), configurable from the UI, so one deployment serves teams
 with different payloads.
+
+## 9. Agent hardening
+The summarizer is deliberately minimal. Next steps: authenticated agent identity (its
+own credential, not the open API), a token budget per task (Leash-style spend governor),
+selective redrive requests ("prioritize the messages blocking my entity" — an audited,
+rate-limited privilege), and entity-table partitioning by tenant prefix once cardinality
+demands it.

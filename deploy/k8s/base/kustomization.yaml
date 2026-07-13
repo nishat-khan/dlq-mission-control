@@ -11,3 +11,4 @@ resources:
   - worker.yaml
   - web.yaml
   - demo.yaml
+  - summarizer.yaml

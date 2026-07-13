@@ -9,7 +9,8 @@ Four processes, one database, one queue backend:
 | `web` | Next.js (App Router) | Operator UI. Consumes the REST API + SSE stream only — no direct DB/SQS access. |
 | `api` | Fastify + zod + Drizzle | Control-plane API: queue registry, policy, jobs, quarantine, audit, SSE bridge, OpenAPI. Runs migrations on boot. |
 | `worker` | Node (no framework) | Reconciler loop + redrive executor. Owns all queue mutations. |
-| `demo` | Node | Workload under management: HL7 producer + deliberately strict consumer. |
+| `demo` | Node | Workload under management: HL7 producer (patient sessions, FIFO groups) + strict consumer that writes a de-identified event store. |
+| `summarizer` | Node (+ Claude, key-optional) | Downstream AI agent. Governed API consumer: blocks on entity completeness, discloses gaps. Reads only the de-identified event store. |
 
 Postgres holds control-plane state and the durability journal. LocalStack provides real
 SQS semantics (RedrivePolicy, visibility timeouts, redelivery) via AWS SDK v3.
@@ -24,8 +25,11 @@ queues ──────────────┐ policy lives here (desired 
   ├─ message_attempts      fingerprint → redrive count (poison memory)
   ├─ quarantine            poison payload store (held / discarded / released)
   ├─ queue_depth_samples   depth time series (2h retention, pruned by reconciler)
-  └─ audit_log             every operator/reconciler action
+  └─ audit_log             every operator/reconciler/agent action
 runtime_status             component heartbeats
+entity_messages            per-entity blocking state (blocking→pending→cleared|abandoned)
+summary_tasks              downstream agent tasks (blocked ⇄ … → complete[_with_gaps])
+patient_events             WORKLOAD-owned de-identified event store (not control plane)
 ```
 
 ## Control flow
@@ -55,6 +59,9 @@ path (the ops page polls slow-changing status at 10s as a fallback).
 | Postgres briefly down | API `/readyz` fails (k8s stops routing); worker retries; SSE listener reconnects. |
 | LocalStack slow boot | API bootstrap + demo apps retry with backoff; compose healthchecks gate startup order. |
 | Operator kills a job | `state='killed'` in Postgres — honored mid-batch and across worker restarts. |
+| Operator discards a quarantined message | Entity record flips to `abandoned`; every downstream task blocked on it stops waiting and discloses the gap — no deadlock. |
+| Redriven message arrives out of order | FIFO groups order the consumer; the event store is read by event-time, so late arrivals slot into place. |
+| Agent's LLM call fails / no API key | Deterministic template summarizer produces the same states and disclosures. |
 
 ## API conventions
 

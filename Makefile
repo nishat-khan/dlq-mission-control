@@ -51,11 +51,12 @@ e2e: ## end-to-end crash-resume test against a fresh compose stack
 
 k8s-up: ## create a kind cluster, build+load images, deploy via kustomize
 	kind get clusters | grep -q $(KIND_CLUSTER) || kind create cluster --name $(KIND_CLUSTER)
-	docker build --target api    -t dlq/api:local .
-	docker build --target worker -t dlq/worker:local .
-	docker build --target demo   -t dlq/demo:local .
-	docker build --target web    -t dlq/web:local .
-	kind load docker-image --name $(KIND_CLUSTER) dlq/api:local dlq/worker:local dlq/demo:local dlq/web:local
+	docker build --target api        -t dlq/api:local .
+	docker build --target worker     -t dlq/worker:local .
+	docker build --target demo       -t dlq/demo:local .
+	docker build --target web        -t dlq/web:local .
+	docker build --target summarizer -t dlq/summarizer:local .
+	kind load docker-image --name $(KIND_CLUSTER) dlq/api:local dlq/worker:local dlq/demo:local dlq/web:local dlq/summarizer:local
 	kubectl apply -k deploy/k8s/local
 	@echo ""
 	@echo "Waiting for pods..."

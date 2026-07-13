@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: summarizer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: summarizer }
+  template:
+    metadata:
+      labels: { app: summarizer }
+    spec:
+      containers:
+        - name: summarizer
+          image: dlq/summarizer:local
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef: { name: dlq-config }
+            - secretRef: { name: dlq-secrets }
+          env:
+            - name: API_URL
+              value: http://api:4000
+            # ANTHROPIC_API_KEY intentionally absent by default: the agent
+            # falls back to the deterministic template summarizer. Add it via
+            # a secret to enable real LLM summaries.
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }

@@ -66,7 +66,7 @@ async function main() {
       'queue registered',
       async () => {
         const queues = await apiGet<QueueDto[]>('/queues');
-        return queues.find((q) => q.name === 'hl7-ingest') ?? null;
+        return queues.find((q) => q.name === 'hl7-ingest.fifo') ?? null;
       },
       120_000,
     );

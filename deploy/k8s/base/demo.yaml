@@ -46,7 +46,7 @@ spec:
           command: ['pnpm', '--filter', '@dlq/demo', 'consumer']
           envFrom:
             - configMapRef: { name: dlq-config }
-            - secretRef: { name: dlq-secrets }
+            - secretRef: { name: dlq-secrets } # consumer writes patient_events
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { cpu: 250m, memory: 256Mi }

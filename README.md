@@ -1,8 +1,10 @@
 # DLQ Mission Control
 
 A mini **control plane for SQS dead-letter queue health**: declarative per-queue policies, a
-reconciliation loop that watches real queue depths, and **durable, crash-resumable redrive
-jobs** — wrapped in an operator UI that makes every step of the workflow visible.
+reconciliation loop that watches real queue depths, **durable, crash-resumable redrive
+jobs**, and **entity-level completeness tracking** that tells downstream consumers — including
+an AI summarizer agent — exactly which dead letters are blocking their work. Wrapped in an
+operator UI that makes every step of the workflow visible.
 
 ![CI](https://github.com/nishat-khan/dlq-mission-control/actions/workflows/ci.yml/badge.svg)
 
@@ -33,7 +35,17 @@ DLQ Mission Control treats queue health as a **control-plane problem**:
 - **Poison detection**: payloads that keep coming back are fingerprinted, counted, and
   quarantined after N redrives so the rest of the queue can drain. Quarantined messages
   can be inspected, discarded, or given one more chance from the UI.
-- **Everything audited**: operator actions and reconciler actions land in the same audit
+- **Entity-level completeness**: a dead letter isn't just a queue-depth statistic — it
+  blocks *someone downstream*. The platform indexes dead letters by the entity key in
+  their envelope (`tenant:MRN`) and answers "is anything this entity sent still dead or
+  in limbo?" via a completeness API. Terminal actions propagate: **discarding a
+  quarantined message tells every downstream waiter to stop waiting** — no deadlocks.
+- **A downstream AI agent, governed**: a summarizer agent consumes patient event
+  histories, but only through the same audited REST API operators use (`actor: 'agent'`
+  in the audit log). It *blocks* on incomplete entities, shows exactly which fingerprints
+  it waits on, and renders abandoned messages as **disclosed gaps** in its summaries —
+  never silent omissions. Correctness over confidence.
+- **Everything audited**: operator, reconciler, and agent actions land in the same audit
   log, attributed.
 
 The platform is **payload-agnostic** — it fingerprints opaque bytes. The demo workload is
@@ -44,24 +56,29 @@ Payload rendering is one swappable seam (`apps/api/src/preview.ts`).
 ## Architecture
 
 ```
-┌─ web (Next.js, :3000) ── REST + SSE ──┐
-│  queues · inspector · redrive ·       ▼
-│  quarantine · ops            api (Fastify, :4000)
+┌─ web (Next.js, :3000) ── REST + SSE ──┐          summarizer agent (Claude or template)
+│  queues · inspector · redrive ·       ▼          │ tasks + completeness + heartbeat
+│  quarantine · agent · ops    api (Fastify, :4000) ◀── via the public API (audited)
 │                              /api/v1 · OpenAPI /docs · /metrics
 │                                  │ Postgres (state + journal + LISTEN/NOTIFY)
 │                                  ▼
-│  worker ── reconciler loop (observe depths vs policy → spawn jobs)
+│  worker ── reconciler loop (depths vs policy → jobs; DLQ entity scan)
 │         └─ redrive executor (journaled · rate-limited · resumable · kill switch)
 │                                  │ AWS SDK v3
 │                                  ▼
-└──────────────────── LocalStack SQS: hl7-ingest ⇄ hl7-ingest-dlq
-                            ▲                ▲ (real RedrivePolicy, maxReceiveCount=3)
-                      demo producer    demo consumer (strict HL7 parser;
-                      (~20% malformed) rejects → SQS dead-letters naturally)
+└─────────────── LocalStack SQS: hl7-ingest.fifo ⇄ hl7-ingest-dlq.fifo
+                       ▲                  ▲ (real RedrivePolicy, maxReceiveCount=3,
+                 demo producer            │  MessageGroupId = tenant:MRN)
+                 (~20% malformed,   demo consumer (strict HL7 parser; rejects →
+                  patient sessions)  dead-letters; valid → de-identified event store)
 ```
 
 Nothing simulates dead-lettering: the demo consumer simply doesn't ack invalid messages,
-and **real SQS redelivery + RedrivePolicy** moves them to the DLQ.
+and **real SQS redelivery + RedrivePolicy** moves them to the DLQ. The queues are FIFO
+with `MessageGroupId = tenant:MRN` for per-patient ordering — which also demos FIFO
+head-of-line blocking: one poison message stalls its whole patient group until it
+dead-letters. Correlation travels in the **envelope** (an `entityKey` message attribute),
+never by parsing bodies — even unparseable dead letters stay attributable.
 
 ### The durability mechanic (the core of the project)
 
@@ -84,11 +101,39 @@ transport becomes effectively-once redrive.
 State machines:
 
 ```
-RedriveJob:  pending → running → completed | failed | killed
-                        ↑ (crash: resumes running from journal)
-Message:     dead → redriving → redriven | quarantined
-                     (re-arrival: dead again, attempts+1 → eventually quarantined)
+RedriveJob:   pending → running → completed | failed | killed
+                         ↑ (crash: resumes running from journal)
+Message:      dead → redriving → redriven | quarantined
+                      (re-arrival: dead again, attempts+1 → eventually quarantined)
+EntityMsg:    blocking → pending → cleared          (redriven and processed)
+              blocking | pending → abandoned         (quarantined or discarded)
+SummaryTask:  pending → blocked ⇄ … → summarizing → complete | complete_with_gaps | failed
+                        (blocked while its entity has blocking/pending messages;
+                         abandoned messages surface as disclosed gaps)
 ```
+
+### Entity completeness (the dependency made visible)
+
+The reconciler runs a non-consuming DLQ scan that indexes dead letters by envelope
+`entityKey`. `GET /entities/:key/completeness` answers with a **precise guarantee**:
+"nothing this entity sent is currently dead-lettered or in redrive limbo." That is a
+statement about *known* failures only — a message lost upstream of the queue is invisible
+here (detecting that requires producer-side sequence numbers; see whats-next).
+
+Terminal-state propagation is the part that prevents deadlocks: quarantining or
+discarding a message flips its entity record to `abandoned`, and every waiting task
+stops waiting and discloses the gap instead. Order-sensitivity is handled in two layers:
+FIFO groups give the consumer in-order processing per patient, and the summarizer reads
+the event store sorted by **event time**, so a redriven message that arrives hours late
+still lands in its correct place in the history.
+
+### HIPAA posture: data minimization by construction
+
+The consumer's event store keeps only `entity_key, event_type, event_ts` — no names, no
+DOB. The AI agent cannot leak PHI to the LLM because the store never kept it; that is a
+stronger guarantee than prompt-time redaction. Payloads (which do contain synthetic
+names) live only in the quarantine table, which in a real deployment would be encrypted
+at rest and access-audited.
 
 ## Run it
 
@@ -117,6 +162,12 @@ Suggested first demo: open the UI → watch DLQ depth climb (the alarm badge tri
 enable auto-redrive in the policy editor, or hit **Start redrive** → watch live progress →
 `make kill-worker` at ~40% → `make revive-worker` → job completes; the Quarantine tab
 fills with poison messages that would otherwise have looped forever.
+
+Second act — the agent: open **Agent** → pick a patient with blocking messages →
+**Summarize** → the task blocks, showing the exact fingerprints it waits on → resolve
+them (redrive until quarantined, or discard from Quarantine) → the task completes with a
+**disclosure** naming every gap. To enable real LLM summaries instead of the template:
+`ANTHROPIC_API_KEY=sk-... make up` (the key reaches only the summarizer container).
 
 ## API
 
@@ -159,7 +210,12 @@ zod schemas are imported by the web app (`packages/shared`).
 
 ## Non-Goals
 
+- **No LLM in the control plane** — the reconciler, executor, and journal are fully
+  deterministic. The AI agent is a *consumer* of the platform (audited, completeness-
+  gated), never a decision-maker inside it. It also runs key-optional: without an
+  `ANTHROPIC_API_KEY` a deterministic template produces the same states and disclosures.
 - **No auth / multi-tenancy** — single-operator tool; RBAC is a whats-next item.
+  (Tenancy is foreshadowed: entity keys are `tenant:MRN`, a natural partition prefix.)
 - **No real AWS** — LocalStack only, real AWS SDK calls. Pointing at real SQS is an
   endpoint change, deliberately unexercised here.
 - **No generic workflow DSL** — one workflow (redrive) done properly beats a half-built
@@ -173,12 +229,12 @@ zod schemas are imported by the web app (`packages/shared`).
 ## Repo layout
 
 ```
-apps/web        Next.js operator UI          apps/api     Fastify control-plane API
-apps/worker     reconciler + redrive executor apps/demo   HL7 producer + strict consumer
-packages/shared zod API contracts             packages/hl7 HL7-lite generator/parser
-deploy/compose  local stack                   deploy/k8s   kustomize base + kind overlay
-scripts/e2e.ts  crash-resume e2e              docs/        architecture, whats-next
-ai-log/         AI collaboration transcript
+apps/web        Next.js operator UI          apps/api        Fastify control-plane API
+apps/worker     reconciler + redrive executor apps/demo      HL7 producer + strict consumer
+apps/summarizer downstream AI agent           packages/hl7   HL7-lite generator/parser
+packages/shared zod API contracts             deploy/k8s     kustomize base + kind overlay
+deploy/compose  local stack                   docs/          architecture, whats-next
+scripts/e2e.ts  crash-resume e2e              ai-log/        AI collaboration transcript
 ```
 
 ## What I'd build next
