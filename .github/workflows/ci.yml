@@ -33,6 +33,14 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Docker Hub pulls from Actions runners are rate-limited/flaky; retry.
+      - name: Pre-pull base images
+        run: |
+          for image in localstack/localstack:4 postgres:16-alpine node:24-alpine; do
+            for attempt in 1 2 3 4; do
+              docker pull "$image" && break || { echo "retry $image ($attempt)"; sleep 20; }
+            done
+          done
       # The full durability claim, proven on every push: fill a real DLQ via
       # SQS RedrivePolicy, SIGKILL the worker mid-redrive, restart, assert
       # zero duplicate sends and a completed job.
