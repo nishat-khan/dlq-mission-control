@@ -144,7 +144,7 @@ async function processMessage(
       return;
 
     case 'resend':
-      await sendMessage(queue.main_queue_url, body);
+      await sendMessage(queue.main_queue_url, body, msg);
       if (await journalAppend(job.id, messageId, print, 'sent')) {
         counters.redriven++;
         redriveMessages.inc({ outcome: 'redriven' });

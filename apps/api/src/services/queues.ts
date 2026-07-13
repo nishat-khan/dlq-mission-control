@@ -66,12 +66,17 @@ export async function getQueue(id: string): Promise<QueueWithDepth | null> {
   return row ? withDepth(row) : null;
 }
 
+/** Default DLQ name: `orders` → `orders-dlq`, `orders.fifo` → `orders-dlq.fifo`. */
+function defaultDlqName(name: string): string {
+  return name.endsWith('.fifo') ? `${name.slice(0, -'.fifo'.length)}-dlq.fifo` : `${name}-dlq`;
+}
+
 export async function registerQueue(
   input: RegisterQueue,
   actor: 'operator' | 'system' = 'operator',
 ): Promise<Queue> {
   const mainQueueUrl = await resolveQueueUrl(input.name);
-  const dlqUrl = await resolveQueueUrl(input.dlqName ?? `${input.name}-dlq`);
+  const dlqUrl = await resolveQueueUrl(input.dlqName ?? defaultDlqName(input.name));
   const policy: QueuePolicy = { ...DEFAULT_POLICY, ...input.policy };
 
   const [row] = await db

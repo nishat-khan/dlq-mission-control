@@ -55,7 +55,18 @@ export async function releaseQuarantined(id: string): Promise<QuarantineItem | n
   const queue = await db.query.queues.findFirst({ where: eq(schema.queues.id, item.queueId) });
   if (!queue) return null;
 
-  await sqs.send(new SendMessageCommand({ QueueUrl: queue.mainQueueUrl, MessageBody: item.body }));
+  await sqs.send(
+    new SendMessageCommand({
+      QueueUrl: queue.mainQueueUrl,
+      MessageBody: item.body,
+      ...(queue.mainQueueUrl.endsWith('.fifo') && {
+        // fingerprint keeps per-entity releases ordered among themselves;
+        // a fresh dedup id keeps SQS from swallowing the resend
+        MessageGroupId: item.fingerprint.slice(0, 32),
+        MessageDeduplicationId: crypto.randomUUID(),
+      }),
+    }),
+  );
   const [row] = await db
     .update(schema.quarantine)
     .set({ status: 'released' })

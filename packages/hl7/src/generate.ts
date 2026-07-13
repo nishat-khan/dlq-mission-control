@@ -31,17 +31,32 @@ function hl7Now(): string {
   return new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
 }
 
-export function buildAdt(seq: number): string {
-  const facility = pick(FACILITIES);
-  const mrn = `MRN${String(100000 + Math.floor(Math.random() * 900000))}`;
-  const name = `${pick(LAST_NAMES)}^${pick(FIRST_NAMES)}`;
-  const type = pick(EVENTS);
+export interface Patient {
+  mrn: string;
+  name: string; // FAMILY^GIVEN
+  facility: string;
+}
+
+export function newPatient(): Patient {
+  return {
+    mrn: `MRN${String(100000 + Math.floor(Math.random() * 900000))}`,
+    name: `${pick(LAST_NAMES)}^${pick(FIRST_NAMES)}`,
+    facility: pick(FACILITIES),
+  };
+}
+
+/** Build a specific ADT event for a specific patient (session-aware demos). */
+export function buildAdtFor(patient: Patient, type: AdtEventType, seq: number): string {
   const controlId = `MSG${String(seq).padStart(6, '0')}`;
   return [
-    `MSH|^~\\&|HIS|${facility}|DLQMC|PLATFORM|${hl7Now()}||${type}|${controlId}|P|2.5`,
-    `PID|1||${mrn}^^^${facility}^MR||${name}||19800101|F`,
+    `MSH|^~\\&|HIS|${patient.facility}|DLQMC|PLATFORM|${hl7Now()}||${type}|${controlId}|P|2.5`,
+    `PID|1||${patient.mrn}^^^${patient.facility}^MR||${patient.name}||19800101|F`,
     `PV1|1|I|${pick(WARDS)}|||||||MED`,
   ].join('\n');
+}
+
+export function buildAdt(seq: number): string {
+  return buildAdtFor(newPatient(), pick(EVENTS), seq);
 }
 
 export function corrupt(msg: string, mode: CorruptionMode): string {

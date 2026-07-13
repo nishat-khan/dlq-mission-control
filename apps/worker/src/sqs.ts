@@ -24,13 +24,33 @@ export async function receiveBatch(queueUrl: string, max = 10): Promise<Message[
       MaxNumberOfMessages: max,
       WaitTimeSeconds: 1,
       VisibilityTimeout: 60,
+      MessageSystemAttributeNames: ['MessageGroupId'],
+      MessageAttributeNames: ['All'],
     }),
   );
   return res.Messages ?? [];
 }
 
-export async function sendMessage(queueUrl: string, body: string): Promise<void> {
-  await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: body }));
+/**
+ * FIFO-aware resend. Two rules that matter:
+ * - copy the original MessageGroupId so per-entity ordering survives redrive
+ * - mint a FRESH MessageDeduplicationId — reusing the original (or content
+ *   dedup) would make SQS silently swallow the redrive inside the 5-minute
+ *   dedup window, which looks exactly like a lost message.
+ */
+export async function sendMessage(queueUrl: string, body: string, original?: Message): Promise<void> {
+  const isFifo = queueUrl.endsWith('.fifo');
+  await sqs.send(
+    new SendMessageCommand({
+      QueueUrl: queueUrl,
+      MessageBody: body,
+      MessageAttributes: original?.MessageAttributes,
+      ...(isFifo && {
+        MessageGroupId: original?.Attributes?.MessageGroupId ?? 'redrive',
+        MessageDeduplicationId: crypto.randomUUID(),
+      }),
+    }),
+  );
 }
 
 export async function deleteMessage(queueUrl: string, receiptHandle: string): Promise<void> {

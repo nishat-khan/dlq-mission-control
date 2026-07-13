@@ -19,7 +19,7 @@ services:
     volumes:
       - ../compose/localstack-init:/etc/localstack/init/ready.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name hl7-ingest"]
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name hl7-ingest.fifo"]
       interval: 3s
       timeout: 5s
       retries: 20
@@ -48,7 +48,7 @@ services:
     environment:
       <<: *backend-env
       PORT: "4000"
-      BOOTSTRAP_QUEUE: hl7-ingest
+      BOOTSTRAP_QUEUE: hl7-ingest.fifo
     ports:
       - "4000:4000"
     depends_on:
@@ -85,7 +85,7 @@ services:
     command: ["pnpm", "--filter", "@dlq/demo", "producer"]
     environment:
       <<: *backend-env
-      QUEUE_NAME: hl7-ingest
+      QUEUE_NAME: hl7-ingest.fifo
       PRODUCER_RATE: "2"
       MALFORMED_RATIO: "0.2"
     depends_on:
@@ -101,10 +101,27 @@ services:
     command: ["pnpm", "--filter", "@dlq/demo", "consumer"]
     environment:
       <<: *backend-env
-      QUEUE_NAME: hl7-ingest
+      QUEUE_NAME: hl7-ingest.fifo
     depends_on:
       localstack:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  summarizer:
+    build:
+      context: ../..
+      target: summarizer
+    container_name: dlq-summarizer
+    environment:
+      <<: *backend-env
+      API_URL: http://api:4000
+      # Optional: set ANTHROPIC_API_KEY in your shell to enable real LLM
+      # summaries; without it the agent falls back to a template summarizer.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      - api
     restart: unless-stopped
 
   web:
