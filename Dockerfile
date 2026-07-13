@@ -9,6 +9,7 @@ COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/demo/package.json apps/demo/
 COPY apps/web/package.json apps/web/
+COPY apps/summarizer/package.json apps/summarizer/
 COPY packages/shared/package.json packages/shared/
 COPY packages/hl7/package.json packages/hl7/
 RUN pnpm install --frozen-lockfile
@@ -27,6 +28,10 @@ CMD ["pnpm", "--filter", "@dlq/worker", "start"]
 FROM deps AS demo
 ENV NODE_ENV=production
 CMD ["pnpm", "--filter", "@dlq/demo", "producer"]
+
+FROM deps AS summarizer
+ENV NODE_ENV=production
+CMD ["pnpm", "--filter", "@dlq/summarizer", "start"]
 
 # ---- web is built ahead of time (Next.js production build)
 FROM deps AS web
